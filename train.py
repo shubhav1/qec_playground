@@ -18,7 +18,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from generate_data import make_circuit, sample, to_grid
+from generate_data import check_coords, make_circuit, sample, to_grid
 from metrics import report
 from models import MODELS, build, save
 
@@ -35,9 +35,12 @@ parser.add_argument("--batch", type=int, default=512)
 parser.add_argument("--lr", type=float, default=1e-3)
 parser.add_argument("--eval-noises", type=float, nargs="+", default=[0.001, 0.002, 0.003, 0.004, 0.005])
 parser.add_argument("--test-samples", type=int, default=200_000, help="per value of p")
-parser.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
+parser.add_argument("--device", default="cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
+parser.add_argument("--results", default="results.csv", help="CSV to append results to")
+parser.add_argument("--checkpoint-dir", default="checkpoints")
 parser.add_argument("--seed", type=int, default=0)
 parser.add_argument("--name", default=None, help="checkpoint name (default: built from model + settings)")
+parser.add_argument("--tag", default="", help="experiment this run belongs to (results.csv column + checkpoints/<tag>/)")
 args = parser.parse_args()
 rounds = args.rounds or args.distance
 hparams = {k: ast.literal_eval(v) for k, v in (a.split("=", 1) for a in args.args)}  # "dim=128" -> {"dim": 128}
@@ -46,14 +49,15 @@ hparams = {k: ast.literal_eval(v) for k, v in (a.split("=", 1) for a in args.arg
 # data
 circuit = make_circuit(args.distance, rounds, args.noise, args.noise_model)
 torch.manual_seed(args.seed)
-flat, labels = sample(circuit, args.train_samples)
+flat, labels = sample(circuit, args.train_samples, seed=args.seed)  # same seed -> every model sees the same data
 train_x = torch.from_numpy(to_grid(circuit, flat)).to(args.device)
 train_y = torch.from_numpy(labels.astype(np.float32)).to(args.device)
 _, num_steps, num_checks = train_x.shape
+coords = check_coords(circuit)
 
 
 # model
-model = build(args.model, num_checks, num_steps, **hparams).to(args.device)
+model = build(args.model, coords, num_steps, **hparams).to(args.device)
 num_params = sum(p.numel() for p in model.parameters())
 optimizer = torch.optim.Adam(model.parameters(), lr=args.lr)
 loss_fn = nn.BCEWithLogitsLoss()
@@ -83,10 +87,11 @@ train_minutes = (time.time() - start) / 60
 # save weights first so a crash during evaluation doesn't lose the training run
 hp_str = "_".join(f"{k}{v}" for k, v in hparams.items())
 name = args.name or "_".join(filter(None, [args.model, hp_str, f"d{args.distance}r{rounds}", f"{args.noise_model}p{args.noise}"]))
-os.makedirs("checkpoints", exist_ok=True)
-path = f"checkpoints/{name}.pt"
+folder = os.path.join(args.checkpoint_dir, args.tag)
+os.makedirs(folder, exist_ok=True)
+path = os.path.join(folder, f"{name}.pt")
 save(path, model, hparams, distance=args.distance, rounds=rounds, noise=args.noise, noise_model=args.noise_model,
-     num_checks=num_checks, num_steps=num_steps, epochs=args.epochs, train_samples=args.train_samples,
+     coords=coords, num_checks=num_checks, num_steps=num_steps, epochs=args.epochs, train_samples=args.train_samples,
      batch=args.batch, lr=args.lr, seed=args.seed)
 print(f"Saved model to {path}  (re-test any time with: python evaluate.py {path})")
 
@@ -96,11 +101,11 @@ results = report(model, args.distance, rounds, args.eval_noises, args.test_sampl
 
 
 # one row per (run, p) in results.csv, so runs are easy to compare later
-new_file = not os.path.exists("results.csv")
-with open("results.csv", "a", newline="") as f:
+new_file = not os.path.exists(args.results)
+with open(args.results, "a", newline="") as f:
     writer = None
     for row in results["ler"]:
-        row = dict(name=name, model=args.model, hparams=str(hparams), params=num_params, distance=args.distance,
+        row = dict(tag=args.tag, name=name, model=args.model, hparams=str(hparams), params=num_params, distance=args.distance,
                    rounds=rounds, noise_model=args.noise_model, train_p=args.noise, epochs=args.epochs,
                    train_samples=args.train_samples, final_loss=round(total / args.train_samples, 5),
                    train_minutes=round(train_minutes, 1), device=args.device, **row, **results["speed"])
@@ -109,4 +114,4 @@ with open("results.csv", "a", newline="") as f:
             if new_file:
                 writer.writeheader()
         writer.writerow(row)
-print("Appended results to results.csv")
+print(f"Appended results to {args.results}")

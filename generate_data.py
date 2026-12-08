@@ -82,16 +82,28 @@ def add_si1000_noise(circuit, p):
     return noisy_block(circuit)
 
 
-def sample(circuit, n):
-    """Take n samples. Returns flat syndromes (n, num_detectors) and labels (n,)."""
-    syndromes, labels = circuit.compile_detector_sampler().sample(n, separate_observables=True)
+def sample(circuit, n, seed=None):
+    """Take n samples. Returns flat syndromes (n, num_detectors) and labels (n,).
+    Same seed + same circuit = exactly the same samples (used so every model is tested on identical syndromes)."""
+    syndromes, labels = circuit.compile_detector_sampler(seed=seed).sample(n, separate_observables=True)
     return syndromes, labels[:, 0]
+
+
+def _checks(circuit):
+    """Sorted (x, y) of every check qubit, in Stim's coordinates. Index in this list = check index in the grid."""
+    return sorted(set((c[0], c[1]) for c in circuit.get_detector_coordinates().values()))
+
+
+def check_coords(circuit):
+    """(x, y) lattice position of each check, in units of one check spacing (Stim coords / 2), same order as to_grid.
+    Neighbouring checks are distance 1 apart; at distance d the checks fill a (d+1) x (d+1) grid."""
+    return [(int(x) // 2, int(y) // 2) for x, y in _checks(circuit)]
 
 
 def to_grid(circuit, syndromes):
     """Reshape flat syndromes into (n, rounds, checks) using each detector's (x, y, t) coordinates."""
     coords = circuit.get_detector_coordinates()
-    checks = sorted(set((c[0], c[1]) for c in coords.values()))  # one (x, y) per check qubit
+    checks = _checks(circuit)  # one (x, y) per check qubit
     check_of = [checks.index((coords[d][0], coords[d][1])) for d in range(len(coords))]
     round_of = [int(coords[d][2]) for d in range(len(coords))]
 

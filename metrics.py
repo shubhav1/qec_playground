@@ -16,6 +16,9 @@ def sync(device):
         torch.cuda.synchronize()
 
 
+TEST_SEED = 123_456  # never used for training data (train.py uses --seed, default 0)
+
+
 def make_matcher(circuit):
     return pymatching.Matching.from_detector_error_model(circuit.detector_error_model(decompose_errors=True))
 
@@ -49,7 +52,7 @@ def ler_vs_p(model, distance, rounds, noises, shots, device, noise_model="si1000
     rows = []
     for p in noises:
         circuit = make_circuit(distance, rounds, p, noise_model)
-        flat, truth = sample(circuit, shots)
+        flat, truth = sample(circuit, shots, seed=TEST_SEED)  # fixed seed: every model is tested on identical syndromes
         nn_wrong = nn_predict(model, to_grid(circuit, flat), device) != truth
         pm_wrong = make_matcher(circuit).decode_batch(flat)[:, 0].astype(bool) != truth
 
@@ -125,7 +128,7 @@ def report(model, distance, rounds, noises, shots, device, noise_model="si1000")
               f"{r['nn_ler_round']:>10.5f} {r['pm_ler_round']:>10.5f} {r['nn_only_wrong']:>14} {r['pm_only_wrong']:>14}")
 
     circuit = make_circuit(distance, rounds, max(noises), noise_model)
-    flat, _ = sample(circuit, 50_000)
+    flat, _ = sample(circuit, 50_000, seed=TEST_SEED)
     grid = to_grid(circuit, flat)
     matcher = make_matcher(circuit)
 
